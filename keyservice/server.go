@@ -10,6 +10,7 @@ import (
 	"github.com/getsops/sops/v3/hcvault"
 	"github.com/getsops/sops/v3/kms"
 	"github.com/getsops/sops/v3/pgp"
+	"github.com/getsops/sops/v3/pkcs11"
 	"golang.org/x/net/context"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -19,6 +20,17 @@ import (
 type Server struct {
 	// Prompt indicates whether the server should prompt before decrypting or encrypting data
 	Prompt bool
+}
+
+func (ks *Server) encryptWithPkcs11(key *Pkcs11Key, plaintext []byte) ([]byte, error) {
+	pkcs11Key := pkcs11.MasterKey{
+		URI:  key.Uri,
+		Cert: key.Cert,
+	}
+	if err := pkcs11Key.Encrypt(plaintext); err != nil {
+		return nil, err
+	}
+	return []byte(pkcs11Key.EncryptedKey), nil
 }
 
 func (ks *Server) encryptWithPgp(key *PgpKey, plaintext []byte) ([]byte, error) {
@@ -167,6 +179,16 @@ func (ks *Server) decryptWithAge(key *AgeKey, ciphertext []byte) ([]byte, error)
 	return []byte(plaintext), err
 }
 
+func (ks *Server) decryptWithPkcs11(key *Pkcs11Key, ciphertext []byte) ([]byte, error) {
+	pkcs11Key := pkcs11.MasterKey{
+		URI:          key.Uri,
+		Cert:         key.Cert,
+		EncryptedKey: string(ciphertext),
+	}
+	plaintext, err := pkcs11Key.Decrypt()
+	return []byte(plaintext), err
+}
+
 // Encrypt takes an encrypt request and encrypts the provided plaintext with the provided key, returning the encrypted
 // result
 func (ks Server) Encrypt(ctx context.Context,
@@ -216,6 +238,14 @@ func (ks Server) Encrypt(ctx context.Context,
 		}
 	case *Key_AgeKey:
 		ciphertext, err := ks.encryptWithAge(k.AgeKey, req.Plaintext)
+		if err != nil {
+			return nil, err
+		}
+		response = &EncryptResponse{
+			Ciphertext: ciphertext,
+		}
+	case *Key_Pkcs11Key:
+		ciphertext, err := ks.encryptWithPkcs11(k.Pkcs11Key, req.Plaintext)
 		if err != nil {
 			return nil, err
 		}
@@ -328,6 +358,14 @@ func (ks Server) Decrypt(ctx context.Context,
 		}
 	case *Key_AgeKey:
 		plaintext, err := ks.decryptWithAge(k.AgeKey, req.Ciphertext)
+		if err != nil {
+			return nil, err
+		}
+		response = &DecryptResponse{
+			Plaintext: plaintext,
+		}
+	case *Key_Pkcs11Key:
+		plaintext, err := ks.decryptWithPkcs11(k.Pkcs11Key, req.Ciphertext)
 		if err != nil {
 			return nil, err
 		}

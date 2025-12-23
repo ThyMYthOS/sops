@@ -11,6 +11,7 @@ message Key {
 		VaultKey vault_key = 5;
 		AgeKey age_key = 6;
 		HckmsKey hckms_key = 7;
+		Pkcs11Key pkcs11_key = 8;
 	}
 }
 
@@ -47,6 +48,11 @@ message AgeKey {
 
 message HckmsKey {
 	string key_id = 1;
+}
+
+message Pkcs11Key {
+	string uri = 1;
+	string cert = 2; // PEM-encoded certificate used for offline encryption
 }
 
 message EncryptRequest {

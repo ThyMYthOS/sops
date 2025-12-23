@@ -27,6 +27,7 @@ require (
 	github.com/hashicorp/vault/api v1.22.0
 	github.com/huaweicloud/huaweicloud-sdk-go-v3 v0.1.181
 	github.com/lib/pq v1.10.9
+	github.com/miekg/pkcs11 v1.1.1
 	github.com/mitchellh/go-homedir v1.1.0
 	github.com/mitchellh/go-wordwrap v1.0.1
 	github.com/ory/dockertest/v3 v3.12.0

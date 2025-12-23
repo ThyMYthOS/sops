@@ -19,6 +19,7 @@ import (
 	"github.com/getsops/sops/v3/hcvault"
 	"github.com/getsops/sops/v3/kms"
 	"github.com/getsops/sops/v3/pgp"
+	"github.com/getsops/sops/v3/pkcs11"
 	"github.com/getsops/sops/v3/publish"
 	"go.yaml.in/yaml/v3"
 )
@@ -138,6 +139,7 @@ type keyGroup struct {
 	Vault   []string     `yaml:"hc_vault"`
 	Age     []string     `yaml:"age"`
 	PGP     []string     `yaml:"pgp"`
+	PKCS11  []pkcs11Key  `yaml:"pkcs11"`
 }
 
 type gcpKmsKey struct {
@@ -155,6 +157,71 @@ type azureKVKey struct {
 	VaultURL string `yaml:"vaultUrl"`
 	Key      string `yaml:"key"`
 	Version  string `yaml:"version"`
+}
+
+type pkcs11Key struct {
+	URI  string `yaml:"uri"`
+	Cert string `yaml:"cert,omitempty"`
+}
+
+// PKCS11ConfigList supports YAML representations as a string (CSV), a list of strings,
+// or a list of maps with uri/cert fields for backward compatibility.
+type PKCS11ConfigList []pkcs11Key
+
+// UnmarshalYAML implements flexible decoding for PKCS11ConfigList.
+func (l *PKCS11ConfigList) UnmarshalYAML(value *yaml.Node) error {
+	var result []pkcs11Key
+
+	addURI := func(raw string) {
+		for _, part := range strings.Split(raw, ",") {
+			trimmed := strings.TrimSpace(part)
+			if trimmed == "" {
+				continue
+			}
+			result = append(result, pkcs11Key{URI: trimmed})
+		}
+	}
+
+	switch value.Kind {
+	case yaml.ScalarNode:
+		if value.Tag == "!!null" || strings.TrimSpace(value.Value) == "" {
+			*l = nil
+			return nil
+		}
+		addURI(value.Value)
+	case yaml.SequenceNode:
+		for _, node := range value.Content {
+			switch node.Kind {
+			case yaml.ScalarNode:
+				addURI(node.Value)
+			case yaml.MappingNode:
+				var cfg pkcs11Key
+				if err := node.Decode(&cfg); err != nil {
+					return fmt.Errorf("invalid pkcs11 entry: %w", err)
+				}
+				if strings.TrimSpace(cfg.URI) == "" {
+					return fmt.Errorf("invalid pkcs11 entry: uri is required")
+				}
+				result = append(result, cfg)
+			default:
+				return fmt.Errorf("invalid pkcs11 entry type: %v", node.Kind)
+			}
+		}
+	case yaml.MappingNode:
+		var cfg pkcs11Key
+		if err := value.Decode(&cfg); err != nil {
+			return fmt.Errorf("invalid pkcs11 entry: %w", err)
+		}
+		if strings.TrimSpace(cfg.URI) == "" {
+			return fmt.Errorf("invalid pkcs11 entry: uri is required")
+		}
+		result = append(result, cfg)
+	default:
+		return fmt.Errorf("invalid pkcs11 configuration: unsupported YAML kind %v", value.Kind)
+	}
+
+	*l = result
+	return nil
 }
 
 type hckmsKey struct {
@@ -176,24 +243,25 @@ type destinationRule struct {
 }
 
 type creationRule struct {
-	PathRegex               string      `yaml:"path_regex"`
-	KMS                     interface{} `yaml:"kms"` // string or []string
-	AwsProfile              string      `yaml:"aws_profile"`
-	Age                     interface{} `yaml:"age"`     // string or []string
-	PGP                     interface{} `yaml:"pgp"`     // string or []string
-	GCPKMS                  interface{} `yaml:"gcp_kms"` // string or []string
-	HCKms                   []string    `yaml:"hckms"`
-	AzureKeyVault           interface{} `yaml:"azure_keyvault"`       // string or []string
-	VaultURI                interface{} `yaml:"hc_vault_transit_uri"` // string or []string
-	KeyGroups               []keyGroup  `yaml:"key_groups"`
-	ShamirThreshold         int         `yaml:"shamir_threshold"`
-	UnencryptedSuffix       string      `yaml:"unencrypted_suffix"`
-	EncryptedSuffix         string      `yaml:"encrypted_suffix"`
-	UnencryptedRegex        string      `yaml:"unencrypted_regex"`
-	EncryptedRegex          string      `yaml:"encrypted_regex"`
-	UnencryptedCommentRegex string      `yaml:"unencrypted_comment_regex"`
-	EncryptedCommentRegex   string      `yaml:"encrypted_comment_regex"`
-	MACOnlyEncrypted        bool        `yaml:"mac_only_encrypted"`
+	PathRegex               string           `yaml:"path_regex"`
+	KMS                     interface{}      `yaml:"kms"` // string or []string
+	AwsProfile              string           `yaml:"aws_profile"`
+	Age                     interface{}      `yaml:"age"`     // string or []string
+	PGP                     interface{}      `yaml:"pgp"`     // string or []string
+	GCPKMS                  interface{}      `yaml:"gcp_kms"` // string or []string
+	HCKms                   []string         `yaml:"hckms"`
+	AzureKeyVault           interface{}      `yaml:"azure_keyvault"`       // string or []string
+	VaultURI                interface{}      `yaml:"hc_vault_transit_uri"` // string or []string
+	PKCS11                  PKCS11ConfigList `yaml:"pkcs11"`
+	KeyGroups               []keyGroup       `yaml:"key_groups"`
+	ShamirThreshold         int              `yaml:"shamir_threshold"`
+	UnencryptedSuffix       string           `yaml:"unencrypted_suffix"`
+	EncryptedSuffix         string           `yaml:"encrypted_suffix"`
+	UnencryptedRegex        string           `yaml:"unencrypted_regex"`
+	EncryptedRegex          string           `yaml:"encrypted_regex"`
+	UnencryptedCommentRegex string           `yaml:"unencrypted_comment_regex"`
+	EncryptedCommentRegex   string           `yaml:"encrypted_comment_regex"`
+	MACOnlyEncrypted        bool             `yaml:"mac_only_encrypted"`
 }
 
 // Helper methods to safely extract keys as []string
@@ -219,6 +287,10 @@ func (c *creationRule) GetAzureKeyVaultKeys() ([]string, error) {
 
 func (c *creationRule) GetVaultURIs() ([]string, error) {
 	return parseKeyField(c.VaultURI, "hc_vault_transit_uri")
+}
+
+func (c *creationRule) GetPKCS11KeyConfigs() []pkcs11Key {
+	return c.PKCS11
 }
 
 // Utility function to handle both string and []string
@@ -357,6 +429,13 @@ func extractMasterKeys(group keyGroup) (sops.KeyGroup, error) {
 			return nil, err
 		}
 	}
+	for _, k := range group.PKCS11 {
+		mk := pkcs11.NewMasterKeyFromURI(k.URI)
+		if k.Cert != "" {
+			mk.Cert = k.Cert
+		}
+		keyGroup = append(keyGroup, mk)
+	}
 	return deduplicateKeygroup(keyGroup), nil
 }
 
@@ -445,6 +524,13 @@ func getKeyGroupsFromCreationRule(cRule *creationRule, kmsEncryptionContext map[
 		for _, k := range vaultKeys {
 			keyGroup = append(keyGroup, k)
 		}
+		for _, cfg := range cRule.GetPKCS11KeyConfigs() {
+			mk := pkcs11.NewMasterKeyFromURI(cfg.URI)
+			if cfg.Cert != "" {
+				mk.Cert = cfg.Cert
+			}
+			keyGroup = append(keyGroup, mk)
+		}
 		groups = append(groups, keyGroup)
 	}
 	return groups, nil
@@ -505,6 +591,93 @@ func configFromRule(rule *creationRule, kmsEncryptionContext map[string]*string)
 		EncryptedCommentRegex:   rule.EncryptedCommentRegex,
 		MACOnlyEncrypted:        rule.MACOnlyEncrypted,
 	}, nil
+}
+
+// UpdatePKCS11Cert injects or updates the PEM certificate for a PKCS#11 key in the configuration file.
+// The selector may be a full PKCS#11 URI or a plain label (converted to pkcs11:object=<label>).
+// If no matching PKCS#11 entry is found, a new one is appended to the first creation rule (or a new
+// rule is created if none exist). The function returns true when a modification was made.
+func UpdatePKCS11Cert(confPath string, selector string, certPEM string) (bool, error) {
+	conf, err := loadConfigFile(confPath)
+	if err != nil {
+		return false, err
+	}
+
+	normalized := normalizePKCS11Selector(selector)
+	changed := false
+
+	if len(conf.CreationRules) == 0 {
+		conf.CreationRules = append(conf.CreationRules, creationRule{PathRegex: ".*"})
+	}
+
+	for i := range conf.CreationRules {
+		rule := &conf.CreationRules[i]
+		if updateKeyGroupPKCS11List(&rule.PKCS11, normalized, certPEM) {
+			changed = true
+		}
+		for j := range rule.KeyGroups {
+			if updateKeyGroupPKCS11Recursive(&rule.KeyGroups[j], normalized, certPEM) {
+				changed = true
+			}
+		}
+	}
+
+	if !changed {
+		conf.CreationRules[0].PKCS11 = append(conf.CreationRules[0].PKCS11, pkcs11Key{URI: normalized, Cert: certPEM})
+		changed = true
+	}
+
+	out, err := yaml.Marshal(conf)
+	if err != nil {
+		return false, fmt.Errorf("failed to marshal config: %w", err)
+	}
+
+	mode := os.FileMode(0o644)
+	if info, err := os.Stat(confPath); err == nil {
+		mode = info.Mode()
+	}
+
+	if err := os.WriteFile(confPath, out, mode); err != nil {
+		return false, fmt.Errorf("failed to write config: %w", err)
+	}
+
+	return true, nil
+}
+
+func updateKeyGroupPKCS11Recursive(group *keyGroup, normalizedSelector, certPEM string) bool {
+	changed := updateKeyGroupPKCS11List((*PKCS11ConfigList)(&group.PKCS11), normalizedSelector, certPEM)
+	for i := range group.Merge {
+		if updateKeyGroupPKCS11Recursive(&group.Merge[i], normalizedSelector, certPEM) {
+			changed = true
+		}
+	}
+	return changed
+}
+
+func updateKeyGroupPKCS11List(list *PKCS11ConfigList, normalizedSelector, certPEM string) bool {
+	changed := false
+	for i := range *list {
+		entry := &(*list)[i]
+		if normalizePKCS11Selector(entry.URI) != normalizedSelector {
+			continue
+		}
+		if entry.Cert != certPEM {
+			entry.Cert = certPEM
+			changed = true
+		}
+	}
+	return changed
+}
+
+func normalizePKCS11Selector(selector string) string {
+	trimmed := strings.TrimSpace(selector)
+	if trimmed == "" {
+		return trimmed
+	}
+	if strings.HasPrefix(trimmed, "pkcs11:") {
+		return trimmed
+	}
+	return fmt.Sprintf("pkcs11:object=%s", trimmed)
 }
 
 func parseDestinationRuleForFile(conf *configFile, filePath string, kmsEncryptionContext map[string]*string) (*Config, error) {

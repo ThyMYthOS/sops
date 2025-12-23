@@ -1,0 +1,96 @@
+name: PKCS11 Integration Tests
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'pkcs11/**'
+      - '.github/workflows/pkcs11.yml'
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'pkcs11/**'
+      - '.github/workflows/pkcs11.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  test-softhsm:
+    name: SoftHSM Integration Tests
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        go-version: ['1.24', '1.25']
+    steps:
+      - name: Set up Go ${{ matrix.go-version }}
+        uses: actions/setup-go@4dc6199c7b1a012772edbd06daecab0f50c9053c # v6.1.0
+        with:
+          go-version: ${{ matrix.go-version }}
+
+      - name: Check out code
+        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/cache@9255dc7a253b0ccc959486e2bca901246202afeb # v5.0.1
+        with:
+          path: ~/go/pkg/mod
+          key: ${{ runner.os }}-go-${{ hashFiles('**/go.sum') }}
+          restore-keys: |
+            ${{ runner.os }}-go-
+
+      - name: Install SoftHSMv2
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y softhsm2 opensc
+
+      - name: Initialize SoftHSM token
+        run: |
+          mkdir -p .softhsm/tokens
+          echo "directories.tokendir = $(pwd)/.softhsm/tokens" > .softhsm/softhsm2.conf
+          export SOFTHSM2_CONF=$(pwd)/.softhsm/softhsm2.conf
+          softhsm2-util --init-token --slot 0 --label sops-test --so-pin 5678 --pin 1234
+
+      - name: Generate test key and certificate
+        run: |
+          export SOFTHSM2_CONF=$(pwd)/.softhsm/softhsm2.conf
+          # Generate RSA key pair on token
+          pkcs11-tool --module /usr/lib/softhsm/libsofthsm2.so --login --pin 1234 \
+            --keypairgen --key-type rsa:2048 --label sops-test-key --id 01
+          
+          # Generate self-signed certificate
+          openssl req -new -x509 -days 365 -subj "/CN=SOPS Test Key" \
+            -engine pkcs11 -keyform engine -key "pkcs11:object=sops-test-key;type=private" \
+            -out /tmp/sops-test-cert.pem 2>/dev/null || \
+          openssl req -new -x509 -days 365 -subj "/CN=SOPS Test Key" \
+            -newkey rsa:2048 -nodes -keyout /tmp/sops-test-key.pem -out /tmp/sops-test-cert.pem
+          
+          # Import certificate to token
+          pkcs11-tool --module /usr/lib/softhsm/libsofthsm2.so --login --pin 1234 \
+            --write-object /tmp/sops-test-cert.pem --type cert --id 01 --label sops-test-key
+
+      - name: List available keys
+        run: |
+          export SOFTHSM2_CONF=$(pwd)/.softhsm/softhsm2.conf
+          export PKCS11_PROVIDER_MODULE=/usr/lib/softhsm/libsofthsm2.so
+          pkcs11-tool --module /usr/lib/softhsm/libsofthsm2.so --list-slots
+          pkcs11-tool --module /usr/lib/softhsm/libsofthsm2.so --list-objects
+
+      - name: Run PKCS11 integration tests
+        env:
+          SOFTHSM2_CONF: ${{ github.workspace }}/.softhsm/softhsm2.conf
+          PKCS11_PROVIDER_MODULE: /usr/lib/softhsm/libsofthsm2.so
+          PKCS11_TEST_PIN: "1234"
+        run: |
+          go test -v ./pkcs11/... -run TestSoftHSM
+
+      - name: Run all PKCS11 tests
+        env:
+          SOFTHSM2_CONF: ${{ github.workspace }}/.softhsm/softhsm2.conf
+          PKCS11_PROVIDER_MODULE: /usr/lib/softhsm/libsofthsm2.so
+          PKCS11_TEST_PIN: "1234"
+        run: |
+          go test -v ./pkcs11/...

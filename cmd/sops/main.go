@@ -41,6 +41,7 @@ import (
 	"github.com/getsops/sops/v3/kms"
 	"github.com/getsops/sops/v3/logging"
 	"github.com/getsops/sops/v3/pgp"
+	"github.com/getsops/sops/v3/pkcs11"
 	"github.com/getsops/sops/v3/stores"
 	"github.com/getsops/sops/v3/stores/dotenv"
 	"github.com/getsops/sops/v3/stores/json"
@@ -780,6 +781,69 @@ func main() {
 					return common.NewExitError(fmt.Errorf("failed updating %d key(s)", failedCounter), codes.ErrorGeneric)
 				}
 				return nil
+			},
+		},
+		{
+			Name:  "pkcs11",
+			Usage: "manage PKCS#11 keys and certificates",
+			Subcommands: []cli.Command{
+				{
+					Name:  "list-keys",
+					Usage: "list all available PKCS#11 keys and certificates on the device",
+					Action: func(c *cli.Context) error {
+						if c.Bool("verbose") {
+							logging.SetLevel(logrus.DebugLevel)
+						}
+						cmd := pkcs11.NewListKeysCommand()
+						return cmd.Execute()
+					},
+				},
+				{
+					Name:  "add-user-key",
+					Usage: "store a PKCS#11 certificate in .sops.yaml for offline encryption",
+					Flags: []cli.Flag{
+						cli.StringFlag{
+							Name:  "config",
+							Usage: "path to .sops.yaml (defaults to nearest)",
+						},
+						cli.StringFlag{
+							Name:  "uri",
+							Usage: "PKCS#11 URI to use (skips interactive selection)",
+						},
+					},
+					Action: func(c *cli.Context) error {
+						if c.Bool("verbose") {
+							logging.SetLevel(logrus.DebugLevel)
+						}
+						cmd := pkcs11.NewAddUserKeyCommand(c.String("uri"))
+						res, err := cmd.Run()
+						if err != nil {
+							return err
+						}
+
+						configPath := c.String("config")
+						if configPath == "" {
+							cfgRes, err := config.LookupConfigFile(".")
+							if err != nil {
+								configPath = ".sops.yaml"
+							} else {
+								configPath = cfgRes.Path
+							}
+						}
+
+						changed, err := config.UpdatePKCS11Cert(configPath, res.URI, res.Cert)
+						if err != nil {
+							return err
+						}
+
+						if changed {
+							fmt.Printf("Stored certificate for %s in %s\n", res.URI, configPath)
+						} else {
+							fmt.Printf("Certificate for %s already present in %s\n", res.URI, configPath)
+						}
+						return nil
+					},
+				},
 			},
 		},
 		{

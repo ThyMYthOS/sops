@@ -31,6 +31,56 @@ func TestFindConfigFileRecursive(t *testing.T) {
 	assert.Equal(t, expectedPath, filepath)
 }
 
+func TestUpdatePKCS11CertUpdatesExistingEntry(t *testing.T) {
+	tmpFile, err := os.CreateTemp("", "sops-config-*.yaml")
+	assert.NoError(t, err)
+	defer os.Remove(tmpFile.Name())
+
+	original := []byte(`creation_rules:
+  - path_regex: ".*"
+    pkcs11:
+      - pkcs11:object=test-key
+`)
+	assert.NoError(t, os.WriteFile(tmpFile.Name(), original, 0o644))
+
+	changed, err := UpdatePKCS11Cert(tmpFile.Name(), "pkcs11:object=test-key", "CERTDATA")
+	assert.NoError(t, err)
+	assert.True(t, changed)
+
+	conf, err := loadConfigFile(tmpFile.Name())
+	assert.NoError(t, err)
+	if assert.Len(t, conf.CreationRules, 1) {
+		if assert.Len(t, conf.CreationRules[0].PKCS11, 1) {
+			assert.Equal(t, "pkcs11:object=test-key", conf.CreationRules[0].PKCS11[0].URI)
+			assert.Equal(t, "CERTDATA", conf.CreationRules[0].PKCS11[0].Cert)
+		}
+	}
+}
+
+func TestUpdatePKCS11CertAppendsWhenMissing(t *testing.T) {
+	tmpFile, err := os.CreateTemp("", "sops-config-*.yaml")
+	assert.NoError(t, err)
+	defer os.Remove(tmpFile.Name())
+
+	original := []byte(`creation_rules:
+  - path_regex: "^prod/.*"
+    kms: "arn:aws:kms:example"
+`)
+	assert.NoError(t, os.WriteFile(tmpFile.Name(), original, 0o644))
+
+	changed, err := UpdatePKCS11Cert(tmpFile.Name(), "pkcs11:object=new-key", "CERTDATA")
+	assert.NoError(t, err)
+	assert.True(t, changed)
+
+	conf, err := loadConfigFile(tmpFile.Name())
+	assert.NoError(t, err)
+	if assert.Len(t, conf.CreationRules, 1) {
+		assert.Len(t, conf.CreationRules[0].PKCS11, 1)
+		assert.Equal(t, "pkcs11:object=new-key", conf.CreationRules[0].PKCS11[0].URI)
+		assert.Equal(t, "CERTDATA", conf.CreationRules[0].PKCS11[0].Cert)
+	}
+}
+
 func TestFindConfigFileCurrentDir(t *testing.T) {
 	expectedPath := path.Clean(".sops.yaml")
 	fs = mockFS{stat: func(name string) (os.FileInfo, error) {
