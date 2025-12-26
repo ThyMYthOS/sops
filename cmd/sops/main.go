@@ -41,6 +41,7 @@ import (
 	"github.com/getsops/sops/v3/kms"
 	"github.com/getsops/sops/v3/logging"
 	"github.com/getsops/sops/v3/pgp"
+	"github.com/getsops/sops/v3/pkcs11"
 	"github.com/getsops/sops/v3/stores"
 	"github.com/getsops/sops/v3/stores/dotenv"
 	"github.com/getsops/sops/v3/stores/json"
@@ -146,8 +147,8 @@ func main() {
    used to encrypt new documents. Editing or decrypting existing documents
    can be done with "sops file" or "sops decrypt file" respectively. The KMS and
    PGP keys listed in the encrypted documents are used then. To manage master
-   keys in existing documents, use the "add-{kms,pgp,gcp-kms,hckms,azure-kv,hc-vault-transit}"
-   and "rm-{kms,pgp,gcp-kms,hckms,azure-kv,hc-vault-transit}" flags with --rotate
+   keys in existing documents, use the "add-{kms,pgp,gcp-kms,hckms,azure-kv,hc-vault-transit,pkcs11}",
+   and "rm-{kms,pgp,gcp-kms,hckms,azure-kv,hc-vault-transit,pkcs11}" flags with --rotate
    or the updatekeys command.
 
    To use a different GPG binary than the one in your PATH, set SOPS_GPG_EXEC.
@@ -594,6 +595,10 @@ func main() {
 							Name:  "age",
 							Usage: "the age recipient the new group should contain. Can be specified more than once",
 						},
+						cli.StringSliceFlag{
+							Name:  "pkcs11",
+							Usage: "the PKCS#11 URI the new group should contain. Can be specified more than once",
+						},
 						cli.BoolFlag{
 							Name:  "in-place, i",
 							Usage: "write output back to the same file instead of stdout",
@@ -783,6 +788,72 @@ func main() {
 			},
 		},
 		{
+			Name:  "pkcs11",
+			Usage: "manage PKCS#11 keys",
+			Subcommands: []cli.Command{
+				{
+					Name:  "list-keys",
+					Usage: "list all available PKCS#11 keys on the device",
+					Action: func(c *cli.Context) error {
+						if c.Bool("verbose") {
+							logging.SetLevel(logrus.DebugLevel)
+						}
+						cmd := pkcs11.NewListKeysCommand()
+						return cmd.Execute()
+					},
+				},
+				{
+					Name:  "select-key",
+					Usage: "select a PKCS#11 key and print its URI for use in configuration",
+					Flags: []cli.Flag{
+						cli.StringFlag{
+							Name:  "slot",
+							Usage: "PKCS#11 slot ID to use",
+						},
+						cli.StringFlag{
+							Name:  "token",
+							Usage: "PKCS#11 token label or serial to use",
+						},
+					},
+					Action: func(c *cli.Context) error {
+						if c.Bool("verbose") {
+							logging.SetLevel(logrus.DebugLevel)
+						}
+						cmd := pkcs11.NewSelectKeyCommand(c.String("slot"), c.String("token"))
+						res, err := cmd.Run()
+						if err != nil {
+							return err
+						}
+
+						fmt.Printf("\n  URI: %s\n", res.URI)
+						return nil
+					},
+				},
+				{
+					Name:      "complete-uri",
+					Usage:     "complete a PKCS#11 URI by adding the public key for use in configuration",
+					ArgsUsage: "[uri]",
+					Action: func(c *cli.Context) error {
+						if c.Bool("verbose") {
+							logging.SetLevel(logrus.DebugLevel)
+						}
+						if c.NArg() != 1 {
+							return fmt.Errorf("expected exactly one URI argument")
+						}
+						uri := c.Args().Get(0)
+						cmd := pkcs11.NewCompleteURICommand(uri)
+						res, err := cmd.Run()
+						if err != nil {
+							return err
+						}
+
+						fmt.Printf("%s\n", res.URI)
+						return nil
+					},
+				},
+			},
+		},
+		{
 			Name:      "decrypt",
 			Usage:     "decrypt a file, and output the results to stdout. If no filename is provided, stdin will be used.",
 			ArgsUsage: `[file]`,
@@ -969,6 +1040,11 @@ func main() {
 					Name:   "age, a",
 					Usage:  "comma separated list of age recipients",
 					EnvVar: "SOPS_AGE_RECIPIENTS",
+				},
+				cli.StringFlag{
+					Name:   "pkcs11",
+					Usage:  "comma separated list of PKCS#11 URIs",
+					EnvVar: "SOPS_PKCS11_URIS",
 				},
 				cli.StringFlag{
 					Name:  "input-type",
@@ -1184,6 +1260,14 @@ func main() {
 					Usage: "remove the provided comma-separated list of PGP fingerprints from the list of master keys on the given file",
 				},
 				cli.StringFlag{
+					Name:  "add-pkcs11",
+					Usage: "add the provided comma-separated list of PKCS#11 URIs to the list of master keys on the given file",
+				},
+				cli.StringFlag{
+					Name:  "rm-pkcs11",
+					Usage: "remove the provided comma-separated list of PKCS#11 URIs from the list of master keys on the given file",
+				},
+				cli.StringFlag{
 					Name:  "filename-override",
 					Usage: "Use this filename instead of the provided argument for loading configuration, and for determining input type and output type",
 				},
@@ -1320,6 +1404,11 @@ func main() {
 					Name:   "age, a",
 					Usage:  "comma separated list of age recipients",
 					EnvVar: "SOPS_AGE_RECIPIENTS",
+				},
+				cli.StringFlag{
+					Name:   "pkcs11",
+					Usage:  "comma separated list of PKCS#11 URIs",
+					EnvVar: "SOPS_PKCS11_URIS",
 				},
 				cli.StringFlag{
 					Name:  "input-type",
@@ -1810,9 +1899,13 @@ func main() {
 			Name:  "rm-pgp",
 			Usage: "remove the provided comma-separated list of PGP fingerprints from the list of master keys on the given file",
 		},
-		cli.BoolFlag{
-			Name:  "ignore-mac",
-			Usage: "ignore Message Authentication Code during decryption",
+		cli.StringFlag{
+			Name:  "add-pkcs11",
+			Usage: "add the provided comma-separated list of PKCS#11 URIs to the list of master keys on the given file",
+		},
+		cli.StringFlag{
+			Name:  "rm-pkcs11",
+			Usage: "remove the provided comma-separated list of PKCS#11 URIs from the list of master keys on the given file",
 		},
 		cli.BoolFlag{
 			Name:  "mac-only-encrypted",
@@ -2235,7 +2328,7 @@ func getEncryptConfig(c *cli.Context, fileName string, inputStore common.Store, 
 	}, nil
 }
 
-func getMasterKeys(c *cli.Context, kmsEncryptionContext map[string]*string, kmsOptionName string, pgpOptionName string, gcpKmsOptionName string, hckmsOptionName string, azureKvOptionName string, hcVaultTransitOptionName string, ageOptionName string) ([]keys.MasterKey, error) {
+func getMasterKeys(c *cli.Context, kmsEncryptionContext map[string]*string, kmsOptionName string, pgpOptionName string, gcpKmsOptionName string, hckmsOptionName string, azureKvOptionName string, hcVaultTransitOptionName string, ageOptionName string, pkcs11OptionName string) ([]keys.MasterKey, error) {
 	var masterKeys []keys.MasterKey
 	for _, k := range kms.MasterKeysFromArnString(c.String(kmsOptionName), kmsEncryptionContext, c.String("aws-profile")) {
 		masterKeys = append(masterKeys, k)
@@ -2274,16 +2367,23 @@ func getMasterKeys(c *cli.Context, kmsEncryptionContext map[string]*string, kmsO
 	for _, k := range ageKeys {
 		masterKeys = append(masterKeys, k)
 	}
+	pkcs11Keys, err := pkcs11.NewMasterKeysFromURIs(c.String(pkcs11OptionName))
+	if err != nil {
+		return nil, err
+	}
+	for _, k := range pkcs11Keys {
+		masterKeys = append(masterKeys, k)
+	}
 	return masterKeys, nil
 }
 
 func getRotateOpts(c *cli.Context, fileName string, inputStore common.Store, outputStore common.Store, svcs []keyservice.KeyServiceClient, decryptionOrder []string) (rotateOpts, error) {
 	kmsEncryptionContext := kms.ParseKMSContext(c.String("encryption-context"))
-	addMasterKeys, err := getMasterKeys(c, kmsEncryptionContext, "add-kms", "add-pgp", "add-gcp-kms", "add-hckms", "add-azure-kv", "add-hc-vault-transit", "add-age")
+	addMasterKeys, err := getMasterKeys(c, kmsEncryptionContext, "add-kms", "add-pgp", "add-gcp-kms", "add-hckms", "add-azure-kv", "add-hc-vault-transit", "add-age", "add-pkcs11")
 	if err != nil {
 		return rotateOpts{}, err
 	}
-	rmMasterKeys, err := getMasterKeys(c, kmsEncryptionContext, "rm-kms", "rm-pgp", "rm-gcp-kms", "rm-hckms", "rm-azure-kv", "rm-hc-vault-transit", "rm-age")
+	rmMasterKeys, err := getMasterKeys(c, kmsEncryptionContext, "rm-kms", "rm-pgp", "rm-gcp-kms", "rm-hckms", "rm-azure-kv", "rm-hc-vault-transit", "rm-age", "rm-pkcs11")
 	if err != nil {
 		return rotateOpts{}, err
 	}
@@ -2433,6 +2533,7 @@ func keyGroups(c *cli.Context, file string, optionalConfig *config.Config) ([]so
 	var hcVaultMkKeys []keys.MasterKey
 	var hckmsMkKeys []keys.MasterKey
 	var ageMasterKeys []keys.MasterKey
+	var pkcs11MasterKeys []keys.MasterKey
 	kmsEncryptionContext := kms.ParseKMSContext(c.String("encryption-context"))
 	if c.String("encryption-context") != "" && kmsEncryptionContext == nil {
 		return nil, common.NewExitError("Invalid KMS encryption context format", codes.ErrorInvalidKMSEncryptionContextFormat)
@@ -2488,7 +2589,16 @@ func keyGroups(c *cli.Context, file string, optionalConfig *config.Config) ([]so
 			ageMasterKeys = append(ageMasterKeys, k)
 		}
 	}
-	if c.String("kms") == "" && c.String("pgp") == "" && c.String("gcp-kms") == "" && c.String("hckms") == "" && c.String("azure-kv") == "" && c.String("hc-vault-transit") == "" && c.String("age") == "" {
+	if c.String("pkcs11") != "" {
+		pkcs11Keys, err := pkcs11.NewMasterKeysFromURIs(c.String("pkcs11"))
+		if err != nil {
+			return nil, err
+		}
+		for _, k := range pkcs11Keys {
+			pkcs11MasterKeys = append(pkcs11MasterKeys, k)
+		}
+	}
+	if c.String("kms") == "" && c.String("pgp") == "" && c.String("gcp-kms") == "" && c.String("hckms") == "" && c.String("azure-kv") == "" && c.String("hc-vault-transit") == "" && c.String("age") == "" && c.String("pkcs11") == "" {
 		conf := optionalConfig
 		var err error
 		if conf == nil {
@@ -2512,6 +2622,7 @@ func keyGroups(c *cli.Context, file string, optionalConfig *config.Config) ([]so
 	group = append(group, pgpKeys...)
 	group = append(group, hcVaultMkKeys...)
 	group = append(group, ageMasterKeys...)
+	group = append(group, pkcs11MasterKeys...)
 	log.Debugf("Master keys available:  %+v", group)
 	return []sops.KeyGroup{group}, nil
 }

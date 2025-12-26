@@ -19,6 +19,7 @@ import (
 	"github.com/getsops/sops/v3/hcvault"
 	"github.com/getsops/sops/v3/kms"
 	"github.com/getsops/sops/v3/pgp"
+	"github.com/getsops/sops/v3/pkcs11"
 	"github.com/getsops/sops/v3/publish"
 	"go.yaml.in/yaml/v3"
 )
@@ -138,6 +139,7 @@ type keyGroup struct {
 	Vault   []string     `yaml:"hc_vault"`
 	Age     []string     `yaml:"age"`
 	PGP     []string     `yaml:"pgp"`
+	PKCS11  []pkcs11Key  `yaml:"pkcs11"`
 }
 
 type gcpKmsKey struct {
@@ -155,6 +157,10 @@ type azureKVKey struct {
 	VaultURL string `yaml:"vaultUrl"`
 	Key      string `yaml:"key"`
 	Version  string `yaml:"version"`
+}
+
+type pkcs11Key struct {
+	URI string `yaml:"uri"`
 }
 
 type hckmsKey struct {
@@ -185,6 +191,7 @@ type creationRule struct {
 	HCKms                   []string    `yaml:"hckms"`
 	AzureKeyVault           interface{} `yaml:"azure_keyvault"`       // string or []string
 	VaultURI                interface{} `yaml:"hc_vault_transit_uri"` // string or []string
+	PKCS11                  interface{} `yaml:"pkcs11"`
 	KeyGroups               []keyGroup  `yaml:"key_groups"`
 	ShamirThreshold         int         `yaml:"shamir_threshold"`
 	UnencryptedSuffix       string      `yaml:"unencrypted_suffix"`
@@ -219,6 +226,10 @@ func (c *creationRule) GetAzureKeyVaultKeys() ([]string, error) {
 
 func (c *creationRule) GetVaultURIs() ([]string, error) {
 	return parseKeyField(c.VaultURI, "hc_vault_transit_uri")
+}
+
+func (c *creationRule) GetPKCS11KeyConfigs() ([]string, error) {
+	return parseKeyField(c.PKCS11, "pkcs11")
 }
 
 // Utility function to handle both string and []string
@@ -357,6 +368,13 @@ func extractMasterKeys(group keyGroup) (sops.KeyGroup, error) {
 			return nil, err
 		}
 	}
+	for _, k := range group.PKCS11 {
+		if masterKey, err := pkcs11.NewMasterKeyFromURI(k.URI); err == nil {
+			keyGroup = append(keyGroup, masterKey)
+		} else {
+			return nil, err
+		}
+	}
 	return deduplicateKeygroup(keyGroup), nil
 }
 
@@ -443,6 +461,17 @@ func getKeyGroupsFromCreationRule(cRule *creationRule, kmsEncryptionContext map[
 			return nil, err
 		}
 		for _, k := range vaultKeys {
+			keyGroup = append(keyGroup, k)
+		}
+		pkcs11KeyUris, err := getKeysWithValidation(cRule.GetPKCS11KeyConfigs, "pkcs11")
+		if err != nil {
+			return nil, err
+		}
+		pkcs11Keys, err := pkcs11.NewMasterKeysFromURIs(strings.Join(pkcs11KeyUris, ","))
+		if err != nil {
+			return nil, err
+		}
+		for _, k := range pkcs11Keys {
 			keyGroup = append(keyGroup, k)
 		}
 		groups = append(groups, keyGroup)
